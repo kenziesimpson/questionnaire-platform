@@ -17,17 +17,18 @@ import { replaceDraft } from "../../../../src/db/definition/drafts.js";
 import { createQuestionnaire } from "../../../../src/db/definition/questionnaires.js";
 import { createQuestion } from "../../../../src/db/definition/questions.js";
 import { AUTHOR_PLACEHOLDER } from "../../../../src/modules/definition/author.js";
-import { aDraftWithOneItem, aPublishedQuestionnaire, aQuestionnairePublishedAs, aTextQuestion } from "../../../db/fixtures.js";
-import { useTestDatabase } from "../../../db/harness.js";
-import { definitionUrl, useDefinitionApp } from "../harness.js";
+import {
+  aDraftWithOneItem,
+  aPublishedQuestionnaire,
+  aQuestionnairePublishedAs,
+  aTextQuestion,
+  useTestDatabase,
+} from "../../../db/fixtures.js";
+import { createNextDraftDirectly, definitionUrl, type OpenDraft } from "../fixtures.js";
+import { useDefinitionApp } from "../harness.js";
 
 const testDatabase = useTestDatabase();
 const app = useDefinitionApp(testDatabase);
-
-interface OpenDraft {
-  readonly draftVersionId: string;
-  readonly draftRevision: number;
-}
 
 function publish(questionnaireId: string, draft: OpenDraft) {
   return app().inject({
@@ -50,17 +51,6 @@ async function saveDraft(db: Database, questionnaireId: string, draft: OpenDraft
     throw new Error(`test draft was not saved: ${saved.outcome}`);
   }
   return { draftVersionId: saved.draftVersionId, draftRevision: saved.draftRevision };
-}
-
-async function createNextDraftDirectly(questionnaireId: string): Promise<OpenDraft> {
-  const draftVersionId = uuidv7();
-  const client = await testDatabase.connect("definition");
-  await client.query(
-    `INSERT INTO definition.questionnaire_version (id, questionnaire_id, status, title, created_by)
-     VALUES ($1, $2, 'draft', 'Fixture', 'test')`,
-    [draftVersionId, questionnaireId],
-  );
-  return { draftVersionId, draftRevision: 0 };
 }
 
 async function aSecondItem(db: Database): Promise<DraftItem> {
@@ -142,7 +132,7 @@ describe("POST /questionnaires/:id/publish", () => {
     const storedBefore = await storedSnapshotText(draft.questionnaireId, 1);
     const servedBefore = await app().inject({ method: "GET", url: definitionUrl(`/questionnaires/${draft.questionnaireId}/versions/1`) });
 
-    const opened = await createNextDraftDirectly(draft.questionnaireId);
+    const opened = await createNextDraftDirectly(testDatabase, draft.questionnaireId);
     const next = await saveDraft(db, draft.questionnaireId, opened, [firstItemOf(draft.questionId), await aSecondItem(db)]);
     const second = await publish(draft.questionnaireId, next);
 
@@ -190,7 +180,7 @@ describe("POST /questionnaires/:id/publish", () => {
   it("refuses the previous draft's ETag with 409 even when the next draft has reached the same revision", async () => {
     const db = testDatabase.database("definition");
     const published = await aPublishedQuestionnaire(db);
-    const opened = await createNextDraftDirectly(published.questionnaireId);
+    const opened = await createNextDraftDirectly(testDatabase, published.questionnaireId);
     const next = await saveDraft(db, published.questionnaireId, opened, [firstItemOf(published.questionId)]);
     expect(next.draftRevision).toBe(published.draftRevision);
 
@@ -230,10 +220,10 @@ describe("GET /questionnaires/:id/versions", () => {
   it("lists published versions newest first with metadata only, leaving out the open draft", async () => {
     const db = testDatabase.database("definition");
     const published = await aPublishedQuestionnaire(db);
-    const opened = await createNextDraftDirectly(published.questionnaireId);
+    const opened = await createNextDraftDirectly(testDatabase, published.questionnaireId);
     const next = await saveDraft(db, published.questionnaireId, opened, [firstItemOf(published.questionId), await aSecondItem(db)]);
     expect((await publish(published.questionnaireId, next)).statusCode).toBe(201);
-    await createNextDraftDirectly(published.questionnaireId);
+    await createNextDraftDirectly(testDatabase, published.questionnaireId);
 
     const response = await app().inject({ method: "GET", url: definitionUrl(`/questionnaires/${published.questionnaireId}/versions`) });
 
@@ -292,7 +282,7 @@ describe("GET /questionnaires/:id/versions/:v", () => {
   it("answers 404 for a draft, an unknown version and an unknown questionnaire", async () => {
     const db = testDatabase.database("definition");
     const published = await aPublishedQuestionnaire(db);
-    await createNextDraftDirectly(published.questionnaireId);
+    await createNextDraftDirectly(testDatabase, published.questionnaireId);
 
     const paths = [
       `/questionnaires/${published.questionnaireId}/versions/2`,
